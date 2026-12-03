@@ -18,6 +18,7 @@
 package org.apache.shenyu.admin.service.revision;
 
 import org.apache.shenyu.admin.ShenyuAdminBootstrap;
+import org.apache.shenyu.admin.controller.NamespaceRevisionController;
 import org.apache.shenyu.admin.mapper.NamespaceRevisionMapper;
 import org.apache.shenyu.common.dto.NamespaceConfigRevision;
 import org.apache.shenyu.common.utils.RewriteRevisionValidator;
@@ -27,10 +28,14 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.util.Collections;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
@@ -48,6 +53,9 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @ActiveProfiles("h2")
 @SpringBootTest(classes = ShenyuAdminBootstrap.class, webEnvironment = SpringBootTest.WebEnvironment.NONE,
@@ -92,6 +100,48 @@ class NamespaceRevisionPersistenceTest {
         jdbc.update("DELETE FROM rule WHERE namespace_id=?", ns);
         jdbc.update("DELETE FROM selector WHERE namespace_id=?", ns);
         jdbc.update("DELETE FROM namespace WHERE id=?", ns);
+    }
+
+    @Test
+    void previewsFixedWavesWithoutChangingAssignments() throws Exception {
+        addDraft();
+        long base = service.publish(ns, 0, null);
+        List<String> targets = List.of("blue", "green", "orange");
+        targets.forEach(target -> service.assign(ns, target, 0, base));
+        long candidate = service.publish(ns, base, null);
+        List<List<String>> waves = List.of(List.of("blue"), List.of("green", "orange"));
+        NamespaceRevisionService.RolloutPreview preview = service.previewRollout(ns, base, candidate, waves);
+        MockMvcBuilders.standaloneSetup(new NamespaceRevisionController(service)).build()
+                .perform(post("/namespace-revision/{id}/rollouts/preview", ns)
+                        .param("baseRevision", Long.toString(base)).param("revision", Long.toString(candidate))
+                        .contentType(MediaType.APPLICATION_JSON).content("[[\"blue\"],[\"green\",\"orange\"]]"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.waves[1][0]").value("green"))
+                .andExpect(jsonPath("$.data.digest").value(preview.digest()));
+        assertEquals(waves, preview.waves());
+        assertEquals(revisions.getRevision(ns, candidate).getDigest(), preview.digest());
+        targets.forEach(target -> assertEquals(base, service.findAssignedRevision(ns, target).orElseThrow().getRevision()));
+        assertThrows(IllegalArgumentException.class, () -> service.previewRollout(ns, base, candidate, List.of()));
+        assertThrows(IllegalArgumentException.class, () -> service.previewRollout(ns, base, candidate, List.of(List.of())));
+        assertThrows(IllegalArgumentException.class, () -> service.previewRollout(ns, base, candidate, List.of(List.of("blue"), List.of("blue"))));
+        assertThrows(IllegalArgumentException.class, () -> service.previewRollout(ns, base, candidate, List.of(List.of("missing"))));
+        assertThrows(IllegalArgumentException.class, () -> service.previewRollout(ns, base, candidate, List.of(Collections.nCopies(65, "blue"))));
+        service.assign(ns, "green", base, candidate);
+        assertThrows(IllegalArgumentException.class, () -> service.previewRollout(ns, base, candidate, waves));
+    }
+
+    @Test
+    void previewRequiresNamespacePermissionAndReadAccessToPublishedRows() {
+        addDraft();
+        long base = service.publish(ns, 0, null);
+        service.assign(ns, "blue", 0, base);
+        long candidate = service.publish(ns, base, null);
+        List<List<String>> waves = List.of(List.of("blue"));
+        doThrow(new org.apache.shiro.authz.UnauthorizedException()).when(access)
+                .requireRows(org.mockito.ArgumentMatchers.eq(ns), org.mockito.ArgumentMatchers.any());
+        assertThrows(org.apache.shiro.authz.UnauthorizedException.class, () -> service.previewRollout(ns, base, candidate, waves));
+        doThrow(new org.apache.shiro.authz.UnauthorizedException()).when(access).requireOperator(ns);
+        assertThrows(org.apache.shiro.authz.UnauthorizedException.class, () -> service.previewRollout(ns, base, candidate, waves));
+        assertEquals(base, service.findAssignedRevision(ns, "blue").orElseThrow().getRevision());
     }
 
     @Test

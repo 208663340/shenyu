@@ -32,8 +32,11 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.util.HashSet;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
 /** Persists explicit publications separately from per-gateway assignments. */
 @Service
@@ -159,6 +162,46 @@ public class NamespaceRevisionService implements NamespaceRevisionAssignmentServ
         return revision;
     }
 
+    /**
+     * Preview explicitly selected, currently assigned targets before creating a rollout.
+     * @param namespaceId authorized namespace
+     * @param base expected assignment of all selected targets
+     * @param revision retained candidate publication
+     * @param waves ordered waves of stable gateway identities
+     * @return desired assignments observed in this transaction
+     */
+    @Transactional(readOnly = true, isolation = Isolation.SERIALIZABLE, propagation = Propagation.REQUIRES_NEW)
+    public RolloutPreview previewRollout(final String namespaceId, final long base, final long revision, final List<List<String>> waves) {
+        access.requireOperator(namespaceId);
+        topology.requireWebsocketOnly();
+        if (base <= 0 || revision <= base || Objects.isNull(waves) || waves.isEmpty()) {
+            throw new IllegalArgumentException("Choose a published base, a later candidate and at least one rollout wave");
+        }
+        requireRead(namespaceId, base);
+        NamespaceConfigRevision candidate = requireRead(namespaceId, revision);
+        Set<String> targets = new HashSet<>();
+        for (List<String> wave : waves) {
+            validateWave(wave, targets);
+        }
+        for (String target : targets) {
+            if (!Objects.equals(base, revisions.targetRevision(namespaceId, target))) {
+                throw new IllegalArgumentException("Target is not assigned to the expected base revision");
+            }
+        }
+        return new RolloutPreview(base, revision, candidate.getDigest(), waves.stream().map(List::copyOf).toList());
+    }
+
+    private void validateWave(final List<String> wave, final Set<String> targets) {
+        if (Objects.isNull(wave) || wave.isEmpty() || wave.size() > MAX_TARGETS - targets.size()) {
+            throw new IllegalArgumentException("A rollout requires nonempty waves within the namespace target limit");
+        }
+        for (String target : wave) {
+            if (!NamespaceConfigRevision.validTarget(target) || !targets.add(target)) {
+                throw new IllegalArgumentException("Every rollout target must have a valid, unique identity");
+            }
+        }
+    }
+
     private void changeAssignment(final String namespaceId, final String targetId, final long current, final long revision) {
         if (current == 0) {
             if (revisions.targetCount(namespaceId) >= MAX_TARGETS) {
@@ -207,4 +250,7 @@ public class NamespaceRevisionService implements NamespaceRevisionAssignmentServ
      * @param latestRevision published head
      */
     public record Status(boolean enrolled, long latestRevision) { }
+
+    /** Read-only plan containing the published candidate and ordered target assignments. */
+    public record RolloutPreview(long baseRevision, long revision, String digest, List<List<String>> waves) { }
 }

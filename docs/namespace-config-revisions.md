@@ -148,3 +148,17 @@ content. Admin retains the latest 16 publications plus any older revisions still
 target; it supports up to 64 target names per namespace. Each gateway retains at most eight active
 or in-flight generations and prepares one candidate at a time. A rollback can use any retained
 revision. Releasing slow requests or streams frees their historical views for retirement.
+
+
+## Preview a staged rollout
+
+For an enrolled WebSocket namespace with three targets already assigned revision 1 and a published revision 2, submit the ordered waves as JSON:
+
+```http
+POST /namespace-revision/orders/rollouts/preview?baseRevision=1&revision=2
+Content-Type: application/json
+
+[["blue"], ["green", "orange"]]
+```
+
+Use an operator account authorized for the namespace and the contents of both publications. The response includes the base, candidate, content digest and ordered targets. Preview reads existing assignments in one transaction. The running gateways keep their assignments. An empty wave, duplicate target, unavailable publication or target on an unexpected base fails the preview. Activation and instance readiness still require fresh evidence from the selected gateway.

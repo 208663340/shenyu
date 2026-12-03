@@ -81,6 +81,16 @@ class RevisionGenerationsTest {
         assertActiveView(generations, "second");
     }
 
+    @Test
+    void anOlderDeliveryCanReturnNormallyWhileANewerRevisionRemainsActive() {
+        RevisionGenerations<String> generations = new RevisionGenerations<>(2);
+        generations.apply(NAMESPACE, revision(2), unused -> "second");
+        generations.apply(NAMESPACE, revision(1), unused -> {
+            throw new AssertionError("A stale assignment must not prepare another view");
+        });
+        assertActiveView(generations, "second");
+    }
+
     private static void assertActiveView(final RevisionGenerations<String> generations, final String expected) {
         try (RevisionGenerations.Lease<String> current = generations.acquire()) {
             assertEquals(expected, current.getView());

@@ -24,7 +24,10 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
+
+import java.util.List;
 
 /** Admin operations for staging and assigning complete Rewrite revisions. */
 @RestApi("/namespace-revision/{namespaceId}")
@@ -67,6 +70,20 @@ public class NamespaceRevisionController {
     public ShenyuAdminResult publish(@PathVariable final String namespaceId, @RequestParam final long baseRevision,
                                      @RequestParam(required = false) final Long restoreRevision) {
         return ShenyuAdminResult.success("", service.publish(namespaceId, baseRevision, restoreRevision));
+    }
+
+    /**
+     * Preview ordered waves without moving any gateway assignment.
+     * @param namespaceId namespace
+     * @param baseRevision expected current assignment
+     * @param revision candidate publication
+     * @param waves ordered waves of target IDs
+     * @return publication digest and selected targets
+     */
+    @PostMapping("/rollouts/preview")
+    public ShenyuAdminResult previewRollout(@PathVariable final String namespaceId, @RequestParam final long baseRevision,
+                                            @RequestParam final long revision, @RequestBody final List<List<String>> waves) {
+        return ShenyuAdminResult.success("", service.previewRollout(namespaceId, baseRevision, revision, waves));
     }
 
     /**
